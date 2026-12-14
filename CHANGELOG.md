@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+**New**
+- **R50 support (read-only).** Fridges advertising as `SYZ-R50…` are found and
+  monitored: left/right temperature and setpoint, Eco/Max mode and input
+  voltage. The R50 uses a different frame format and request characteristic;
+  the model is chosen from the advertised name and stored in the entry
+  (existing CRD2 entries are unaffected). Controls, power and compressor
+  state are not decoded yet, so none are offered and no settings are sent.
+
 ## 1.1.5
 
 **Improved**

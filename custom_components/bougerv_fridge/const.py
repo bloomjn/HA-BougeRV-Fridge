@@ -8,8 +8,27 @@ MANUFACTURER = "BougeRV"
 # GATT: one characteristic carries writes and notifications.
 SERVICE_UUID = "00001234-0000-1000-8000-00805f9b34fb"
 DATA_CHAR_UUID = "00001237-0000-1000-8000-00805f9b34fb"
-LOCAL_NAME_PREFIX = "SYZ-CRD"
+# R50 only: status requests are written here (write without response); the
+# reply arrives as a notification on DATA_CHAR_UUID (and on 00001236-...).
+REQUEST_CHAR_UUID = "00001235-0000-1000-8000-00805f9b34fb"
 
+# Supported models, recognised by their advertised Bluetooth name.
+MODEL_CRD2 = "crd2"
+MODEL_R50 = "r50"
+LOCAL_NAME_PREFIXES = {"SYZ-CRD": MODEL_CRD2, "SYZ-R50": MODEL_R50}
+MODEL_NAMES = {MODEL_CRD2: "CRD2 2.0", MODEL_R50: "R50"}
+
+
+def model_for_name(name: str | None) -> str | None:
+    """Return the model for an advertised name, or None if it is not a BougeRV."""
+    upper = (name or "").upper()
+    for prefix, model in LOCAL_NAME_PREFIXES.items():
+        if upper.startswith(prefix):
+            return model
+    return None
+
+
+CONF_MODEL = "model"
 CONF_HAS_BATTERY = "has_battery"
 CONF_SCAN_INTERVAL = "scan_interval"
 CONF_INITIAL_UNIT = "initial_unit"

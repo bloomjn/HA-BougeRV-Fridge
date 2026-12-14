@@ -1,7 +1,8 @@
 # BougeRV Fridge for Home Assistant
 
 Local Bluetooth control and monitoring of BougeRV dual-zone compressor fridges
-(the ones that advertise as `SYZ-CRD…`, e.g. the CRD2 2.0). No cloud, no account.
+(the ones that advertise as `SYZ-CRD…`, e.g. the CRD2 2.0, and — read-only —
+the R50, which advertises as `SYZ-R50…`). No cloud, no account.
 
 Works through Home Assistant's own Bluetooth: a built-in adapter or an
 ESPHome Bluetooth proxy (with active connections enabled).
@@ -118,6 +119,26 @@ BougeRV Fridge → Configure*. They appear in the device's **Configuration** car
   changed, next to your markers and notes.
 
 Turn the option off again for normal use; the tools are removed.
+
+## R50 (read-only)
+
+The R50 is supported for monitoring only. It uses a different Bluetooth
+protocol from the CRD2 (`FE FE` frames; the status request is written to a
+separate characteristic), which the integration selects automatically from the
+fridge's advertised name. You get, per zone where the fridge is in dual-zone
+mode:
+
+* Left / Right temperature and Left / Right setpoint (the right zone shows
+  *unknown* while the fridge is in single-zone mode)
+* Mode (Eco / Max)
+* Input voltage
+
+Not available yet, because they have not been decoded: power, compressor
+state, battery protection level, and **any control** (setpoints, mode and
+power can't be changed from Home Assistant). The integration never sends
+settings commands to an R50. There is no battery or test-tool support for it.
+Tested on one R50 through an ESPHome Bluetooth proxy; the fridge replies to a
+read only after that request, and the BougeRV app must be closed.
 
 ## Known limits
 

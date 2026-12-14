@@ -22,6 +22,10 @@ Record types seen: 0x00 raw block, 0x01 boolean, 0x02 32-bit integer,
 
 Every one of the 700+ frames captured during the 2026 Vera Wanda tests parses
 cleanly with this layout and passes its checksum.
+
+The R50 uses a different, fixed-position layout (``FE FE`` frames, see
+``parse_r50_frame``). It is converted to the same ``Frame``/field model, so
+``decode_state`` serves both models.
 """
 
 from __future__ import annotations
@@ -77,6 +81,19 @@ F_DC_INPUT = 0x3F  # int32, watts
 F_BATTERY_FIRMWARE = 0x41  # text, e.g. "0.1.8"
 F_PORT_POWER = 0x42  # int32, watts - total through all ports, in AND out
 
+# --- R50 (FE FE frames) ------------------------------------------------------
+# Layout: FE FE | LEN | payload | SUM16, LEN = payload bytes + 2 and SUM16 =
+# sum of every preceding byte (FE FE and LEN included), big endian. Decoded
+# so far (offsets within the whole frame, temperatures are signed bytes):
+#   6 mode (1 Eco, 0 Max)   8 left setpoint    18 left actual
+#   9/10 setpoint max/min   22 right setpoint   30 right actual
+#   20/21 input volts and tenths
+# In single-zone mode the right actual reads 0x80 ("no sensor").
+# Not yet decoded: power, compressor, battery protection, single/dual flag.
+R50_HEADER = b"\xfe\xfe"
+R50_MIN_LEN = 34
+R50_NO_SENSOR = -128
+
 LEFT_BIT = 0x01
 RIGHT_BIT = 0x02
 
@@ -110,6 +127,15 @@ def build_record(field: int, rtype: int, value: bytes) -> bytes:
 def read_request() -> bytes:
     """``55AA 0120 0000 20`` - ask the fridge for all settings and telemetry."""
     return build_frame(CMD_READ)
+
+
+def r50_read_request() -> bytes:
+    """``FEFE 03 01 0200`` - ask an R50 for its status.
+
+    Written to REQUEST_CHAR_UUID without response; the reply is a notification.
+    """
+    head = R50_HEADER + bytes([3, 0x01])
+    return head + (sum(head) & 0xFFFF).to_bytes(2, "big")
 
 
 def _write(field: int, rtype: int, value: bytes) -> bytes:
@@ -208,6 +234,39 @@ def parse_frame(frame: bytes) -> Frame:
     return Frame(frame[3], parse_records(frame[6:-1]), bytes(frame))
 
 
+def parse_r50_frame(frame: bytes) -> Frame:
+    """Convert an R50 status frame into the common Frame/field model."""
+    if len(frame) < R50_MIN_LEN or frame[:2] != R50_HEADER:
+        raise ProtocolError("not an R50 frame")
+    if len(frame) != 3 + frame[2]:
+        raise ProtocolError("R50 frame length mismatch")
+    if sum(frame[:-2]) & 0xFFFF != int.from_bytes(frame[-2:], "big"):
+        raise ProtocolError("bad R50 checksum")
+
+    def i32(value: int) -> bytes:
+        return value.to_bytes(4, "big", signed=True)
+
+    def s8(index: int) -> int:
+        return int.from_bytes(frame[index : index + 1], "big", signed=True)
+
+    # The setpoint limits (+20 / -20 degC) reveal the display unit.
+    unit = 1 if s8(9) > 30 else 0
+    right_actual = s8(30)
+    dual = right_actual != R50_NO_SENSOR
+    records = [
+        Record(F_LEFT_SETPOINT, TYPE_INT32, i32(s8(8))),
+        Record(F_LEFT_ACTUAL, TYPE_INT32, i32(s8(18))),
+        Record(F_RIGHT_SETPOINT, TYPE_INT32, i32(s8(22) if dual else R50_NO_SENSOR)),
+        Record(F_RIGHT_ACTUAL, TYPE_INT32, i32(right_actual)),
+        Record(F_UNIT, TYPE_ENUM, bytes([unit])),
+        Record(F_INPUT_VOLTAGE, TYPE_INT32, i32(frame[20] * 10 + frame[21])),
+    ]
+    # The R50 codes the mode the other way round from the CRD2 (1 = Eco).
+    if frame[6] in (0, 1):
+        records.append(Record(F_MODE, TYPE_ENUM, bytes([1 - frame[6]])))
+    return Frame(CMD_SETTINGS, tuple(records), bytes(frame))
+
+
 class FrameAssembler:
     """Turns a stream of BLE notifications into complete, checksummed frames.
 
@@ -224,7 +283,24 @@ class FrameAssembler:
         self._buf += data
         frames: list[Frame] = []
         while True:
+            if self._buf[:2] == R50_HEADER:
+                if len(self._buf) < 3 or len(self._buf) < 3 + self._buf[2]:
+                    return frames
+                total = 3 + self._buf[2]
+                try:
+                    frames.append(parse_r50_frame(bytes(self._buf[:total])))
+                except ProtocolError:
+                    self.dropped += 2
+                    del self._buf[:2]
+                    continue
+                del self._buf[:total]
+                continue
+            r50 = self._buf.find(R50_HEADER)
             start = self._buf.find(HEADER)
+            if r50 >= 0 and (start < 0 or r50 < start):
+                self.dropped += r50
+                del self._buf[:r50]
+                continue
             if start < 0:
                 # Keep a trailing 0x55 in case the header is split.
                 keep = 1 if self._buf[-1:] == b"\x55" else 0
@@ -314,7 +390,8 @@ def decode_state(frames: list[Frame]) -> dict[str, object]:
                 (F_RIGHT_SETPOINT, "right_setpoint"),
             ):
                 if isinstance(f.get(field), int):
-                    out[key] = f[field]
+                    # R50 single-zone mode reports the unused right zone as -128.
+                    out[key] = None if f[field] == R50_NO_SENSOR else f[field]
             if F_UNIT in f:
                 out["unit"] = UNITS.get(f[F_UNIT], "°C")
             if F_COMPRESSOR in f:

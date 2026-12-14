@@ -2,7 +2,8 @@
   "domain": "bougerv_fridge",
   "name": "BougeRV Fridge",
   "bluetooth": [
-    { "local_name": "SYZ-CRD*", "connectable": true }
+    { "local_name": "SYZ-CRD*", "connectable": true },
+    { "local_name": "SYZ-R50*", "connectable": true }
   ],
   "codeowners": ["@craigrob11"],
   "config_flow": true,

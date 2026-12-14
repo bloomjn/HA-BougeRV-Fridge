@@ -12,7 +12,15 @@ from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
 from .ble import BougeRVClient
-from .const import CONF_INITIAL_UNIT, DOMAIN, TEST_TOOL_KEYS
+from .const import (
+    CONF_INITIAL_UNIT,
+    CONF_MODEL,
+    DOMAIN,
+    MODEL_CRD2,
+    MODEL_R50,
+    TEST_TOOL_KEYS,
+    model_for_name,
+)
 from .coordinator import BougeRVCoordinator
 from .protocol import cmd_unit
 
@@ -27,6 +35,8 @@ PLATFORMS = [
     Platform.SWITCH,
     Platform.TEXT,
 ]
+# The R50 is read-only for now (its write commands are not decoded yet).
+PLATFORMS_BY_MODEL = {MODEL_CRD2: PLATFORMS, MODEL_R50: [Platform.SENSOR]}
 
 # Unique-ID suffixes of entities that only exist with the internal battery.
 BATTERY_KEYS = (
@@ -67,7 +77,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: BougeRVConfigEntry) -> b
             translation_placeholders={"address": address},
         )
 
-    coordinator = BougeRVCoordinator(hass, entry, BougeRVClient(hass, address))
+    model = _model_for(hass, entry, address)
+    coordinator = BougeRVCoordinator(
+        hass, entry, BougeRVClient(hass, address, model)
+    )
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
 
@@ -76,16 +89,45 @@ async def async_setup_entry(hass: HomeAssistant, entry: BougeRVConfigEntry) -> b
     if not coordinator.test_tools:
         _remove_entities(hass, entry, address, TEST_TOOL_KEYS)
 
-    await _apply_initial_unit(hass, entry, coordinator)
+    if model == MODEL_CRD2:
+        await _apply_initial_unit(hass, entry, coordinator)
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await hass.config_entries.async_forward_entry_setups(
+        entry, PLATFORMS_BY_MODEL[model]
+    )
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     return True
 
 
+def _model_for(hass: HomeAssistant, entry: ConfigEntry, address: str) -> str:
+    """The model stored at setup, else worked out from the advertised name.
+
+    Entries created before the R50 was supported have no stored model. The
+    name is taken from what the fridge is advertising, or failing that from
+    the entry title (which was built from it); anything else is a CRD2. The
+    result is stored so later start-ups do not depend on having seen the
+    fridge first.
+    """
+    if stored := entry.data.get(CONF_MODEL):
+        return stored
+    info = bluetooth.async_last_service_info(hass, address, connectable=True)
+    model = (
+        model_for_name(info.name if info else None)
+        or model_for_name(entry.title.removeprefix("BougeRV").strip())
+        or MODEL_CRD2
+    )
+    # Runs before the options listener is registered, so this does not reload.
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_MODEL: model}
+    )
+    return model
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: BougeRVConfigEntry) -> bool:
     await entry.runtime_data.async_stop_live()
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    return await hass.config_entries.async_unload_platforms(
+        entry, PLATFORMS_BY_MODEL[entry.runtime_data.client.model]
+    )
 
 
 async def _async_options_updated(

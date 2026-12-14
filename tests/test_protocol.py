@@ -295,3 +295,90 @@ if __name__ == "__main__":
                 failed += 1
                 print("FAIL", name, repr(err))
     sys.exit(1 if failed else 0)
+
+
+# --- R50 (FE FE frames) -------------------------------------------------------
+# Real status frames from an R50 (SYZ-R50), read over an ESPHome proxy and the
+# BougeRV app. Single-zone frames have 0x80 ("no sensor") for the right zone.
+
+R50_FRAMES = [
+    bytes.fromhex(x)
+    for x in json.loads((Path(__file__).parent / "r50_frames.json").read_text())
+]
+
+
+def test_r50_read_request():
+    assert p.r50_read_request() == h("FE FE 03 01 02 00")
+
+
+def test_every_r50_frame_parses():
+    assert len(R50_FRAMES) >= 10
+    for raw in R50_FRAMES:
+        frame = p.parse_r50_frame(raw)
+        assert frame.raw == raw and frame.cmd == p.CMD_SETTINGS
+
+
+def test_r50_single_zone_eco():
+    raw = h("FEFE2101000101002B44FC040001FBFBFE002B640E060C000004FBFB00008001000009AE")
+    state = p.decode_state([p.parse_r50_frame(raw)])
+    assert state == {
+        "left_setpoint": 43,
+        "left_actual": 43,
+        "right_setpoint": None,  # unused in single-zone mode
+        "right_actual": None,
+        "unit": "°F",
+        "voltage": 14.6,
+        "mode": "Eco",
+    }
+
+
+def test_r50_mode_is_inverted_relative_to_crd2():
+    eco = h("FEFE2101000101002B44FC040001FBFBFE002C640E060C000004FBFB00008001000009AF")
+    mx = h("FEFE2101000100002B44FC040001FBFBFE002C640E060C000004FBFB00008001000009AE")
+    assert p.decode_state([p.parse_r50_frame(eco)])["mode"] == "Eco"
+    assert p.decode_state([p.parse_r50_frame(mx)])["mode"] == "Max"
+
+
+def test_r50_dual_zone():
+    # Left set 37 / reads 44, right set 12 / reads 47.
+    raw = next(
+        f for f in R50_FRAMES if f[8] == 37 and f[18] == 44 and f[30] == 47
+    )
+    state = p.decode_state([p.parse_r50_frame(raw)])
+    assert (state["left_setpoint"], state["left_actual"]) == (37, 44)
+    assert (state["right_setpoint"], state["right_actual"]) == (12, 47)
+
+
+def test_r50_setpoints_follow_the_panel():
+    raw = next(f for f in R50_FRAMES if f[8] == 50 and f[22] == 50)
+    state = p.decode_state([p.parse_r50_frame(raw)])
+    assert state["left_setpoint"] == state["right_setpoint"] == 50
+
+
+def test_r50_rejects_bad_checksum_and_length():
+    good = R50_FRAMES[0]
+    bad = bytearray(good)
+    bad[8] ^= 1
+    for broken in (bytes(bad), good[:-1], good + b"\x00"):
+        try:
+            p.parse_r50_frame(broken)
+        except p.ProtocolError:
+            continue
+        raise AssertionError("accepted a broken R50 frame")
+
+
+def test_r50_assembler_split_joined_and_garbage():
+    raw = R50_FRAMES[0]
+    asm = p.FrameAssembler()
+    assert asm.feed(raw[:20]) == []
+    assert [f.raw for f in asm.feed(raw[20:])] == [raw]
+    assert [f.raw for f in p.FrameAssembler().feed(raw + raw)] == [raw, raw]
+    asm = p.FrameAssembler()
+    assert [f.raw for f in asm.feed(b"\x01\x02" + raw)] == [raw]
+    assert asm.dropped == 2
+
+
+def test_assembler_handles_both_models_in_one_stream():
+    crd = FRAMES[0]
+    out = p.FrameAssembler().feed(crd + R50_FRAMES[0] + crd)
+    assert [f.raw for f in out] == [crd, R50_FRAMES[0], crd]

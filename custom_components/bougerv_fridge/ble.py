@@ -24,14 +24,24 @@ from bleak_retry_connector import BleakClientWithServiceCache, establish_connect
 from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant
 
-from .const import DATA_CHAR_UUID, POLL_TIMEOUT, RAW_HISTORY, WRITE_SETTLE
+from .const import (
+    DATA_CHAR_UUID,
+    MODEL_CRD2,
+    MODEL_R50,
+    POLL_TIMEOUT,
+    RAW_HISTORY,
+    REQUEST_CHAR_UUID,
+    WRITE_SETTLE,
+)
 from .protocol import (
     CMD_SETTINGS,
     CMD_TELEMETRY,
+    F_LEFT_ACTUAL,
     F_MAIN_POWER,
     F_PORT_POWER,
     Frame,
     FrameAssembler,
+    r50_read_request,
     read_request,
 )
 
@@ -45,9 +55,12 @@ class BougeRVNotFound(Exception):
 class BougeRVClient:
     """Bluetooth session handling for one fridge."""
 
-    def __init__(self, hass: HomeAssistant, address: str) -> None:
+    def __init__(
+        self, hass: HomeAssistant, address: str, model: str = MODEL_CRD2
+    ) -> None:
         self.hass = hass
         self.address = address
+        self.model = model
         self._lock = asyncio.Lock()
         self._assembler = FrameAssembler()
         self._frames: list[Frame] = []
@@ -73,6 +86,9 @@ class BougeRVClient:
 
     async def write(self, payload: bytes, want_battery: bool) -> list[Frame]:
         """Send one command, then read back the resulting state."""
+        if self.model == MODEL_R50:
+            # The R50's write commands are not known yet; never send CRD2 ones.
+            raise BougeRVNotFound("Changing settings is not supported on the R50 yet")
         async with self._lock:
             return await self._session(payload, want_battery)
 
@@ -83,7 +99,7 @@ class BougeRVClient:
             self._live_client = await self._connect(self._on_live_disconnect)
             self.note("live capture started")
             # Ask for a full read so the capture starts with a complete picture.
-            await self._send(self._live_client, read_request())
+            await self._send_read(self._live_client)
         self._set_live(True)
 
     async def stop_live(self) -> None:
@@ -139,6 +155,17 @@ class BougeRVClient:
         _LOGGER.debug("%s TX %s", self.address, payload.hex(" ").upper())
         await client.write_gatt_char(DATA_CHAR_UUID, payload, response=True)
 
+    async def _send_read(self, client: BleakClient) -> None:
+        """Ask the fridge for its state."""
+        if self.model == MODEL_R50:
+            # Separate request characteristic, write without response.
+            payload = r50_read_request()
+            self.history.append((time.time(), "tx", payload.hex(" ").upper()))
+            _LOGGER.debug("%s TX %s", self.address, payload.hex(" ").upper())
+            await client.write_gatt_char(REQUEST_CHAR_UUID, payload, response=False)
+        else:
+            await self._send(client, read_request())
+
     async def _session(self, command: bytes | None, want_battery: bool) -> list[Frame]:
         self._frames = []
         self._got_frame.clear()
@@ -159,7 +186,7 @@ class BougeRVClient:
                 # Drop the write acknowledgement: on its own it would read as
                 # "battery unplugged" (the fridge uses the same short frame).
                 self._frames = [f for f in self._frames if not f.is_ack]
-            await self._send(client, read_request())
+            await self._send_read(client)
             await self._wait_for_reply(want_battery)
         finally:
             self._in_session = False
@@ -187,8 +214,10 @@ class BougeRVClient:
 
     def _complete(self, want_battery: bool) -> bool:
         """The read reply is a full settings frame, then (with a battery) a full telemetry frame."""
+        # The R50 has no main-power field in its status frame.
+        marker = F_LEFT_ACTUAL if self.model == MODEL_R50 else F_MAIN_POWER
         have_settings = any(
-            f.cmd == CMD_SETTINGS and F_MAIN_POWER in f.fields() for f in self._frames
+            f.cmd == CMD_SETTINGS and marker in f.fields() for f in self._frames
         )
         if not want_battery:
             return have_settings

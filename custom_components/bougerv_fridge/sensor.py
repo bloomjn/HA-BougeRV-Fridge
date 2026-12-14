@@ -24,6 +24,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .const import MODEL_R50
 from .entity import BougeRVEntity
 
 
@@ -32,6 +33,10 @@ class BougeRVSensorDescription(SensorEntityDescription):
     value_fn: Callable[[dict[str, Any]], Any]
     battery: bool = False
     temperature: bool = False
+    # Models that get this sensor; None = all. (The CRD2 has number/select
+    # entities for setpoints and mode, so the R50's read-only sensors for them
+    # are R50-only.)
+    models: tuple[str, ...] | None = None
 
 
 INPUT_KEYS = ("dc_input", "usb_c_input", "solar_input", "input_3c", "input_3e")
@@ -71,6 +76,34 @@ SENSORS: tuple[BougeRVSensorDescription, ...] = (
         suggested_display_precision=0,
         value_fn=_get("right_actual"),
         temperature=True,
+    ),
+    BougeRVSensorDescription(
+        key="left_setpoint",
+        name="Left setpoint",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        value_fn=_get("left_setpoint"),
+        temperature=True,
+        models=(MODEL_R50,),
+    ),
+    BougeRVSensorDescription(
+        key="right_setpoint",
+        name="Right setpoint",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        value_fn=_get("right_setpoint"),
+        temperature=True,
+        models=(MODEL_R50,),
+    ),
+    BougeRVSensorDescription(
+        key="mode",
+        name="Mode",
+        device_class=SensorDeviceClass.ENUM,
+        options=["Eco", "Max"],
+        value_fn=_get("mode"),
+        models=(MODEL_R50,),
     ),
     BougeRVSensorDescription(
         key="voltage",
@@ -237,7 +270,11 @@ async def async_setup_entry(
     async_add_entities(
         BougeRVSensor(coordinator, description)
         for description in SENSORS
-        if coordinator.has_battery or not description.battery
+        if (coordinator.has_battery or not description.battery)
+        and (
+            description.models is None
+            or coordinator.client.model in description.models
+        )
     )
 
 

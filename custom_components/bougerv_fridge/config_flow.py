@@ -21,16 +21,27 @@ from homeassistant.core import callback
 from .const import (
     CONF_HAS_BATTERY,
     CONF_INITIAL_UNIT,
+    CONF_MODEL,
     CONF_SCAN_INTERVAL,
     CONF_TEST_TOOLS,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
-    LOCAL_NAME_PREFIX,
     MAX_SCAN_INTERVAL,
     MIN_SCAN_INTERVAL,
+    MODEL_CRD2,
+    MODEL_R50,
+    model_for_name,
 )
 
 UNIT_CHOICES = {"°C": "Celsius (°C)", "°F": "Fahrenheit (°F)"}
+
+R50_OPTIONS_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_SCAN_INTERVAL, default=DEFAULT_SCAN_INTERVAL): vol.All(
+            vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL, max=MAX_SCAN_INTERVAL)
+        ),
+    }
+)
 
 OPTIONS_SCHEMA = vol.Schema(
     {
@@ -44,7 +55,7 @@ OPTIONS_SCHEMA = vol.Schema(
 
 
 def _is_bougerv(info: BluetoothServiceInfoBleak) -> bool:
-    return (info.name or "").upper().startswith(LOCAL_NAME_PREFIX)
+    return model_for_name(info.name) is not None
 
 
 def _title(info: BluetoothServiceInfoBleak | None) -> str:
@@ -109,11 +120,21 @@ class BougeRVConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Ask about the optional internal battery and the temperature unit."""
         assert self._discovery is not None
+        model = model_for_name(self._discovery.name) or MODEL_CRD2
+        if model == MODEL_R50:
+            # Read-only for now: no battery option, and the unit is read from
+            # the fridge rather than set, so there is nothing to ask.
+            return self.async_create_entry(
+                title=_title(self._discovery),
+                data={CONF_ADDRESS: self._discovery.address, CONF_MODEL: model},
+                options={CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL},
+            )
         if user_input is not None:
             return self.async_create_entry(
                 title=_title(self._discovery),
                 data={
                     CONF_ADDRESS: self._discovery.address,
+                    CONF_MODEL: model,
                     # Applied to the fridge once, on first start-up, then removed.
                     CONF_INITIAL_UNIT: user_input[CONF_INITIAL_UNIT],
                 },
@@ -153,6 +174,9 @@ class BougeRVOptionsFlow(OptionsFlow):
         return self.async_show_form(
             step_id="init",
             data_schema=self.add_suggested_values_to_schema(
-                OPTIONS_SCHEMA, self.config_entry.options
+                R50_OPTIONS_SCHEMA
+                if self.config_entry.data.get(CONF_MODEL) == MODEL_R50
+                else OPTIONS_SCHEMA,
+                self.config_entry.options,
             ),
         )
